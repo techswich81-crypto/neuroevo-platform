@@ -1,45 +1,35 @@
-"""Minimal feed-forward neural net for neuroevolution.\nGenome is a flat float array: for each layer W (row-major) then b.\n"""
+"""Feed-forward MLP helpers (no training code here: weights are evolved, never back-propagated).
+
+Genome layout (MUST match makePolicy() in web/app.js and any Rust/C++ port):
+  for each layer (in -> out):  W[in*out] row-major (index i*out + j), then b[out]
+  hidden layers use tanh, output layer is linear.
+"""
 import numpy as np
 
 
-def sizes_from_obs_action(obs_size, action, hidden):
-    """Return list of layer sizes including input and output."""
-    if isinstance(action, dict):
-        if action.get("type") == "discrete":
-            out = int(action["n"])
-        else:
-            out = int(np.prod(action.get("shape", [1])))
-    else:
-        out = int(action)
-    return [obs_size] + list(hidden) + [out]
+def layer_sizes(obs, hidden, out):
+    return [int(obs), *[int(h) for h in hidden], int(out)]
 
 
-def genome_size(sizes):
-    n = 0
-    for i in range(len(sizes) - 1):
-        n += sizes[i] * sizes[i + 1] + sizes[i + 1]  # W + b
-    return n
+def n_params(sizes):
+    return int(sum((a + 1) * b for a, b in zip(sizes[:-1], sizes[1:])))
 
 
-def forward(genome, sizes, x, continuous=False):
-    """Evaluate network. x is 1d array. Returns output vector."""
-    x = np.asarray(x, dtype=np.float64)
-    idx = 0
-    for i in range(len(sizes) - 1):
-        nin, nout = sizes[i], sizes[i + 1]
-        W = genome[idx:idx + nin * nout].reshape(nin, nout)
-        idx += nin * nout
-        b = genome[idx:idx + nout]
-        idx += nout
-        x = x @ W + b
-        if i < len(sizes) - 2:
+def init_genome(sizes, rng):
+    parts = []
+    for a, b in zip(sizes[:-1], sizes[1:]):
+        parts.append(rng.normal(0.0, 1.0 / np.sqrt(a), a * b))
+        parts.append(np.zeros(b))
+    return np.concatenate(parts)
+
+
+def forward(sizes, genome, x):
+    """Reference forward pass (same math as the JS runner)."""
+    o, x = 0, np.asarray(x, dtype=np.float64)
+    for li, (a, b) in enumerate(zip(sizes[:-1], sizes[1:])):
+        W = genome[o:o + a * b].reshape(a, b); o += a * b
+        B = genome[o:o + b]; o += b
+        x = x @ W + B
+        if li < len(sizes) - 2:
             x = np.tanh(x)
-    if continuous:
-        return np.tanh(x)
     return x
-
-
-def action_from_output(out, action_space):
-    if action_space.get("type") == "discrete":
-        return int(np.argmax(out))
-    return out.tolist()
