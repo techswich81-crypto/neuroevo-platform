@@ -1,52 +1,63 @@
-"""Genetic algorithm operators for neuroevolution."""
+"""Genetic algorithm: elitism + tournament selection + crossover + gaussian mutation
++ random immigrants + simple self-adapting mutation strength. Pure evolution, no gradients."""
 import numpy as np
 
 
-def tournament_select(fitness, k=4, rng=None):
-    rng = rng or np.random.default_rng()
-    idx = rng.integers(0, len(fitness), size=k)
-    return int(idx[np.argmax(fitness[idx])])
+class Evolver:
+    def __init__(self, n_params, pop_size=200, elite=5, tournament=4, crossover_rate=0.7,
+                 mut_rate=0.1, mut_sigma=0.3, immigrants=0.05, init_fn=None, seed=None,
+                 sigma_min=0.02, sigma_max=1.0):
+        self.n = n_params
+        self.pop_size = pop_size
+        self.elite = min(elite, pop_size)
+        self.k = max(1, tournament)
+        self.cr = crossover_rate
+        self.mut_rate = mut_rate
+        self.sigma = mut_sigma
+        self.sigma_min, self.sigma_max = sigma_min, sigma_max
+        self.immigrants = immigrants
+        self.init_fn = init_fn
+        self.rng = np.random.default_rng(seed)
+        self.best_seen = -np.inf
+        self.stagnation = 0
 
+    def _crossover(self, a, b):
+        if self.rng.random() < 0.5:                      # uniform
+            m = self.rng.random(self.n) < 0.5
+            return np.where(m, a, b)
+        alpha = self.rng.random()                        # arithmetic blend
+        return alpha * a + (1 - alpha) * b
 
-def crossover(a, b, rate=0.7, rng=None):
-    rng = rng or np.random.default_rng()
-    if rng.random() > rate:
-        return a.copy()
-    mask = rng.random(len(a)) < 0.5
-    child = a.copy()
-    child[mask] = b[mask]
-    return child
+    def _mutate(self, g):
+        m = self.rng.random(self.n) < self.mut_rate
+        g[m] += self.rng.normal(0.0, self.sigma, int(m.sum()))
+        return g
 
+    def _adapt(self, best):
+        if best > self.best_seen:
+            self.best_seen, self.stagnation = best, 0
+            self.sigma = max(self.sigma_min, self.sigma * 0.97)
+        else:
+            self.stagnation += 1
+            if self.stagnation >= 8:                     # stuck -> explore more
+                self.sigma = min(self.sigma_max, self.sigma * 1.15)
+                self.stagnation = 0
 
-def mutate(genome, rate=0.1, sigma=0.3, rng=None):
-    rng = rng or np.random.default_rng()
-    g = genome.copy()
-    mask = rng.random(len(g)) < rate
-    g[mask] += rng.normal(0, sigma, size=mask.sum())
-    return g
-
-
-def evolve(pop, fitness, elite=5, tournament=4, crossover_rate=0.7,
-           mut_rate=0.1, mut_sigma=0.3, immigrants=0.05, rng=None):
-    """Create next generation. pop is (N, G) array, fitness is (N,)."""
-    rng = rng or np.random.default_rng()
-    N, G = pop.shape
-    order = np.argsort(-fitness)
-    next_pop = np.empty_like(pop)
-
-    # elitism
-    for i in range(min(elite, N)):
-        next_pop[i] = pop[order[i]]
-
-    n_imm = int(N * immigrants)
-    for i in range(elite, N - n_imm):
-        p1 = tournament_select(fitness, tournament, rng)
-        p2 = tournament_select(fitness, tournament, rng)
-        child = crossover(pop[p1], pop[p2], crossover_rate, rng)
-        child = mutate(child, mut_rate, mut_sigma, rng)
-        next_pop[i] = child
-
-    for i in range(N - n_imm, N):
-        next_pop[i] = rng.normal(0, 0.5, size=G)
-
-    return next_pop
+    def evolve(self, pop, fit):
+        fit = np.nan_to_num(np.asarray(fit, dtype=np.float64), nan=-1e18)
+        order = np.argsort(-fit)
+        pop, fit = pop[order], fit[order]               # sorted: lower index = fitter
+        self._adapt(float(fit[0]))
+        n = len(pop)
+        new = np.empty_like(pop)
+        e = self.elite
+        new[:e] = pop[:e]                                # elitism (unmutated)
+        n_imm = int(n * self.immigrants) if self.init_fn else 0
+        for i in range(e, n - n_imm):
+            a = int(self.rng.integers(0, n, self.k).min())   # tournament winner
+            b = int(self.rng.integers(0, n, self.k).min())
+            child = self._crossover(pop[a], pop[b]) if self.rng.random() < self.cr else pop[a].copy()
+            new[i] = self._mutate(np.array(child, dtype=np.float64))
+        for i in range(n - n_imm, n):
+            new[i] = self.init_fn()
+        return new
