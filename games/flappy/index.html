@@ -1,0 +1,52 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;background:#000}canvas{display:block;width:100%;max-width:288px}</style></head>
+<body><canvas id="c" width="288" height="512"></canvas>
+<script>
+(() => {
+  const W = 288, H = 512, GAP = 120, PW = 52, SPEED = 3, SPACING = 170, GRAV = 0.5, FLAP = -7, BX = 60, R = 12;
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  let rng = mulberry32(1), y, vy, pipes, score, frames, done, fitness;
+  const newPipe = x => ({ x, gy: GAP / 2 + 40 + rng() * (H - GAP - 80), passed: false });
+  function reset() {
+    y = H / 2; vy = 0; score = 0; frames = 0; done = false; fitness = 0;
+    pipes = [newPipe(W + 40), newPipe(W + 40 + SPACING), newPipe(W + 40 + 2 * SPACING)];
+  }
+  function nextPipes() { const i = pipes.findIndex(p => p.x + PW >= BX - R); return [pipes[i], pipes[Math.min(i + 1, pipes.length - 1)]]; }
+  function getObservation() {
+    const [a, b] = nextPipes();
+    return [y / H, vy / 10, (a.x - BX) / W, (a.gy - y) / H, (b.gy - y) / H];
+  }
+  function step(action) {
+    if (done) return { observation: getObservation(), reward: 0, done: true, info: {} };
+    const a = Array.isArray(action) ? action[0] : action;
+    if (a === 1) vy = FLAP;
+    vy += GRAV; y += vy;
+    let reward = 1;
+    for (const p of pipes) p.x -= SPEED;
+    if (pipes[0].x + PW < 0) { pipes.shift(); pipes.push(newPipe(pipes[pipes.length - 1].x + SPACING)); }
+    for (const p of pipes) {
+      if (!p.passed && p.x + PW < BX) { p.passed = true; score++; reward += 200; }
+      if (BX + R > p.x && BX - R < p.x + PW && (y - R < p.gy - GAP / 2 || y + R > p.gy + GAP / 2)) done = true;
+    }
+    if (y < R || y > H - R) done = true;
+    frames++; fitness += reward;
+    return { observation: getObservation(), reward, done, info: { score } };
+  }
+  function render() {
+    ctx.fillStyle = '#70c5ce'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#4caf50';
+    for (const p of pipes) { ctx.fillRect(p.x, 0, PW, p.gy - GAP / 2); ctx.fillRect(p.x, p.gy + GAP / 2, PW, H); }
+    ctx.fillStyle = '#ffd400'; ctx.beginPath(); ctx.arc(BX, y, R, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '28px sans-serif'; ctx.fillText(score, W / 2 - 8, 50);
+  }
+  window.GameAPI = {
+    seed: s => { rng = mulberry32(s); },
+    reset, step, getObservation, render,
+    getFitness: () => fitness, isDone: () => done,
+    getActionSpace: () => ({ type: 'discrete', n: 2 })
+  };
+  reset(); render();
+})();
+</script></body></html>
